@@ -29,7 +29,7 @@ session moods, import and job status, the check reports, and the name of your ti
 that is kept out, skipped or deleted leave the charts at once.
 
 It can't read message text, summaries, topic names, follow-ups' text, the quotes a model gives as evidence, notes, life events'
-text, error text, any other setting, pseudonyms, embeddings, the index of the words in your messages, payloads waiting for approval,
+text, error text, any other setting, pseudonyms, embeddings, the index of the words in your messages, what connected apps may search, payloads waiting for approval,
 what you searched for, an outside model's answers kept for a job, mood check-ins, hand labels, your ratings of people, profile pictures, your questions,
 what you wrote on Findings, or the sign-in tables. A new table stays out of Grafana until a migration adds a view for it.
 
@@ -42,6 +42,30 @@ to connected apps, outside models or the dashboards. Service messages, chats tha
 out wrote in groups aren't in it. Only the Search page uses it. What you type there is in no address or error, and in no log unless
 you turn on Postgres' own log of slow queries. Your browser's tab keeps the last search until you close the tab, sign out or someone
 else signs in.
+
+## What connected apps may search
+
+While you let an app [search your messages](../guides/outside-models-and-mcp.md#apps-and-your-messages), the server keeps them a second
+time as the app may read them: with stand-ins, or as written on that privacy level, without the names of people you forgot or keep out. With
+them are an index of their words and a keyed hash of each name that was looked for. They go with the messages, in the same step: with Forget,
+Delete, keeping someone or a chat out, and an edit. Forget also takes every conversation in which the person was named, and the hashes of their names.
+
+When no token may search messages any more, and when you go to or from As written, no search reads any of it from that moment. Then all of it
+is deleted, right after your choice is saved. If something else reads it just then, such as the nightly backup, the worker deletes it later,
+and it tries again every few minutes. It is in no nightly backup, and the dashboards' role can't read it.
+
+An answer that waits for your OK is kept as it would go, with a keyed hash of the question. What was asked is kept nowhere else: the list of
+calls says only how long it was. **These answers are in the nightly backup**, with the other requests on the Requests page. An answer goes:
+
+| When | How |
+| --- | --- |
+| The app got it | In the same step |
+| A message in it is edited or deleted, a name in it is learned, its chat or someone in it is kept out, or you forget someone in it | In the same step |
+| You approve an app's answers for 30 days and press **Stop** | In the same step, for those that this let through |
+| Its token is revoked, or the token's answer to **Search your messages** changes | In the same step. One that is in use at that moment goes within a minute |
+| Its token runs out | By the worker, within a minute |
+| 7 days after you approved or declined it | By the worker, within a minute |
+| All that was prepared is deleted | In the same step as that |
 
 ## The index by meaning
 

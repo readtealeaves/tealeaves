@@ -106,7 +106,15 @@ PURPOSES = {
     "check_pairs": "The reviewing model's pick between two summaries",
     "check_traits": "The reviewing model's trait ratings for a person, from summaries",
     "check_politeness": "The reviewing model's politeness ratings for a conversation",
+    "messages_own": "Messages an app found, for a model on your network, as you said",
+    "messages_outside": "Messages an app found, for a model outside",
 }
+# The kind that waits for your approval, for each answer the purpose of it in the log (mcp_server/server.py)
+MESSAGES = {"mcp:search_messages_own": "messages_own", "mcp:search_messages_outside": "messages_outside"}
+TO_APPS = frozenset({*cfg.CHECK_JOB_TYPES, *MESSAGES.values()})  # the kinds that go to a connected app, not to the outside model
+# Each of them for one that has no message in it
+NOTHING_FOUND = {"messages_own": "Nothing found, for a model on your network, as you said", "messages_outside": "Nothing found, for a model outside"}
+MOST_WAITING = 10  # answers that wait at once for one token: an app can ask for any number
 
 
 # In front of the purpose of a request to the outside model in the log, as it is now and as it was up to 0.10.1.
@@ -115,6 +123,8 @@ LOGGED_FOR = r"^(outside|claude):"
 
 def purpose_label(purpose: str | None) -> str:
     purpose = re.sub(LOGGED_FOR, "", purpose or "")
+    if purpose in MESSAGES:
+        return "MCP search messages, " + ("on your network, as you said" if MESSAGES[purpose] == "messages_own" else "outside")
     if purpose.startswith("mcp:"):
         return "MCP " + purpose[4:].replace("_", " ")
     return PURPOSES.get(purpose, purpose.replace("_", " ").capitalize() or "Request")
@@ -139,10 +149,18 @@ def _one(key: str) -> str:
     return " ".join([first, *rest])
 
 
+def _found(payload) -> dict[str, int] | None:
+    """What an answer to a search of messages holds."""
+    if isinstance(payload, dict) and "searched" in payload and isinstance(found := payload.get("conversations"), list):
+        return {"conversations": len(found), "messages": sum(len(x["messages"]) for x in found)}
+    return None
+
+
 def counts(payload, holds: dict[str, int] | None = None) -> str:
     """What a payload holds, as counts of its parts: "42 messages, 3 summaries". holds gives them for one that is all
     text, as a request to the outside model is: the job that wrote it knows them (#451)."""
     parts = []
+    holds = holds or _found(payload)
     if holds is None and isinstance(payload, dict):
         holds = {key: len(value) for key, value in payload.items() if isinstance(value, (list, dict))}
     if holds:
@@ -204,7 +222,11 @@ def approve_type(conn, job_type: str, on: int = level.CAREFUL) -> None:
 
 
 def revoke_type(conn, job_type: str, on: int | None = None) -> None:
-    """on: only the approval given on this privacy level."""
+    """on: only the approval given on this privacy level. What it let through and didn't go yet goes with it, for the answers to apps."""
+    if job_type in MESSAGES.values():
+        hold_answers(conn)
+        conn.execute("""DELETE FROM outbound_pending WHERE job_type = %s AND (%s::int IS NULL OR coalesce(level, 1) = %s)
+                          AND (status = 'approved_by_type' OR status = 'approved' AND payload ? 'kind')""", (job_type, on, on))
     _keep_approvals(conn, {(kind, was): at for (kind, was), at in approvals_by_level(conn).items() if kind != job_type or on not in (None, was)})
 
 
@@ -614,6 +636,84 @@ def hold_for_mcp(conn, c: cfg.Config, job_type: str, clean: CleanPayload, check_
     return "held"
 
 
+def hold_answers(conn) -> None:
+    """Nobody else holds, decides or deletes an answer that waits for your OK until the transaction ends. Taken before any row of
+    outbound_pending is, and after app_texts where both are needed: the triggers of migration 079 take it when a text there goes."""
+    conn.execute("SELECT outbound_answers_hold()")
+
+
+def asks_first(conn, c: cfg.Config, kind: str, on: int) -> bool:
+    """Whether each answer to a search of messages waits for your OK now."""
+    mode = c.get("analysis.outside.require_preview") or "per_job_type"
+    return mode != "never" and not (mode == "per_job_type" and kind in approved_types(conn, on))
+
+
+def answer_to(conn, kind: str, token_id: int, question: str) -> str | None:
+    """What you said of the answer to a question: pending, approved or rejected, or None when nothing waits for it."""
+    row = conn.execute("""SELECT status FROM outbound_pending WHERE token_id = %s AND job_type = %s AND payload->>'question' = %s AND status <> 'approved_by_type'
+                          ORDER BY id DESC LIMIT 1""", (token_id, kind, question)).fetchone()
+    return row and row[0]
+
+
+def questions_waiting(conn, token_id: int) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT payload->>'question' FROM outbound_pending WHERE token_id = %s AND job_type = ANY(%s) AND status = 'pending'",
+                                       (token_id, [*MESSAGES.values()]))}
+
+
+def hold_answer(conn, kind: str, clean: CleanPayload | AsWritten, token_id: int, question: str, same: str, person_ids=(), session_ids=()) -> str:
+    """Whether the answer to a search of messages may go: "go", "held" (it waits for your OK), "rejected" or "full" (MOST_WAITING of this
+    token wait already). Each token's answers are approved apart. An OK for one answer is used up by this "go", and holds only while the answer is the
+    same one, and on the level it was given on. question: a keyed hash of what was asked. same: a hash of what the OK is for, as how many days
+    ago a message was changes by itself. To be called with the texts in it held (app_messages.still)."""
+    if not _minted(clean) or kind not in MESSAGES.values():
+        raise NotAllowed("only an answer that the anonymiser made can be served over MCP")
+    if not _made_for_leaving(clean, "apps"):
+        raise NotAllowed("this item didn't get every check that the measurement counts")
+    on = level.fits(conn, clean, "apps")
+    if not asks_first(conn, cfg.Config.load(conn), kind, on):
+        return "go"
+    hold_answers(conn)
+    status, was, at = conn.execute(
+        """SELECT status, payload->>'hash', coalesce(level, 1) FROM outbound_pending WHERE token_id = %s AND job_type = %s AND payload->>'question' = %s
+           ORDER BY id DESC LIMIT 1""", (token_id, kind, question)).fetchone() or (None, None, None)
+    if status == "rejected":
+        return "rejected"
+    if status == "pending" and (was, at) == (same, on):
+        return "held"
+    approved = status == "approved" and (was, at) == (same, on)
+    if not approved and len(questions_waiting(conn, token_id) - {question}) >= MOST_WAITING:
+        return "full"
+    conn.execute("DELETE FROM outbound_pending WHERE token_id = %s AND job_type = %s AND payload->>'question' = %s", (token_id, kind, question))
+    if approved:
+        return "go"
+    conn.execute(
+        """INSERT INTO outbound_pending (job_id, job_type, destination, payload, replacements, person_ids, session_ids, level, token_id)
+           VALUES (NULL, %s, 'mcp', %s, %s, %s, %s, %s, %s)""",
+        (kind, Jsonb({"question": question, "hash": same, "body": clean.payload}), Jsonb(clean.replacements),
+         [int(p) for p in person_ids], [int(x) for x in session_ids], on, token_id))
+    return "held"
+
+
+def drop_answers(conn, token_id: int) -> None:
+    """Delete the answers of a token that can't go any more: it was revoked, or may search for another kind of model or not at all. One that
+    somebody else has at this moment isn't waited for: drop_old_answers sees to it."""
+    conn.execute("""DELETE FROM outbound_pending WHERE id IN (
+                      SELECT id FROM outbound_pending WHERE token_id = %s AND job_type = ANY(%s) FOR UPDATE SKIP LOCKED)""", (token_id, [*MESSAGES.values()]))
+
+
+ANSWER_DAYS = 7  # an answer to an app is kept so long after you approved or declined it
+
+
+def drop_old_answers(conn) -> int:
+    """Delete the answers to apps that you decided on ANSWER_DAYS ago, and those of a token that can't have them any more, as one that ran out. The
+    worker does it every minute. Those of a conversation that changed or went are gone already (migration 079)."""
+    return conn.execute(
+        """DELETE FROM outbound_pending WHERE id IN (
+             SELECT p.id FROM outbound_pending p LEFT JOIN mcp_tokens t ON t.id = p.token_id AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())
+              WHERE p.job_type = ANY(%s) AND (t.id IS NULL OR p.job_type <> 'messages_' || t.message_search OR p.decided_at < now() - make_interval(days => %s))
+                FOR UPDATE OF p SKIP LOCKED)""", ([*MESSAGES.values()], ANSWER_DAYS)).rowcount
+
+
 # A row o of outbound_pending that purge_previews deletes
 _MADE_FROM = """(o.person_ids && %(p)s::bigint[] OR o.session_ids && %(s)s::bigint[]
                OR ((o.session_ids = '{}' OR EXISTS (SELECT 1 FROM unnest(o.session_ids) u(id)
@@ -660,10 +760,14 @@ def purge_previews(conn, person_ids=(), session_ids=()) -> int:
     their pseudonyms and conversations go. The outbound log keeps what was sent as a hash, counts and size only.
     A job that waited on a deleted request runs again, on what is left: nothing else would ever release it, and it
     would block a new one like it. Returns the rows deleted."""
+    from .. import app_messages  # here: it reads this module while it loads
+
     p = [int(x) for x in person_ids or ()]
     s = [int(x) for x in session_ids or ()]
     if not p and not s:
         return 0
+    app_messages.hold_texts(conn)  # first, as their conversations go from there next
+    hold_answers(conn)
     # Wait for anything being held from them right now, then see it; what is held after this finds them gone.
     conn.execute("SELECT 1 FROM persons WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (p,))
     conn.execute("SELECT 1 FROM sessions WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (s,))

@@ -13,7 +13,7 @@ from urllib.parse import quote_plus
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from ... import auth, config as cfg, db
+from ... import app_messages, auth, config as cfg, db
 from ...privacy import gate, level
 from .. import guard, settings_page, signin
 from .shared import render
@@ -151,6 +151,7 @@ def raise_it(request: Request, way: str, to: str = Form(""), password: str = For
         if wrong := _is_them(request, conn, password):
             return _to(_page(way, to), error=wrong)
         level.choose(conn, way, to, request.state.account["id"])
+    app_messages.empty_now()
     return _to("/settings/sharing", msg=f"{level.NAMES[level.LEVELS[to]]} is on for {level.TITLES[way]}.")
 
 
@@ -162,4 +163,5 @@ def back_to_careful(request: Request, way: str, page: str = Form("")):
         if level.WAYS[way] in cfg.from_env().values:
             return _to(_page(way))
         level.choose(conn, way, "careful", request.state.account["id"])
+    app_messages.empty_now()
     return _to(FROM.get(page, FROM["settings"]), msg=f"Back to Careful for {level.TITLES[way]}. It holds from the next request on.")

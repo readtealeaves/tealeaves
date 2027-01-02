@@ -400,8 +400,8 @@ def test_the_others_that_go_too_are_counted_by_level(conn, archive, checks):
                 _ask_outside(conn, mode="per_job_type", text=f"{TEXT} on {now} {'again ' * i}")
             conn.commit()
     ids = [r[0] for r in conn.execute("SELECT id FROM outbound_pending ORDER BY id")]
-    assert _waiting_kinds(conn) == [("Conversation summary", 3), ("Conversation summary on My own decision", 1)]
-    assert _waiting_kinds(conn, ids[0]) == [("Conversation summary", 3)] and _waiting_kinds(conn, ids[-1]) == [("Conversation summary on My own decision", 1)]
+    assert _waiting_kinds(conn) == [("Conversation summary", 3, ""), ("Conversation summary on My own decision", 1, "")]
+    assert _waiting_kinds(conn, ids[0]) == [("Conversation summary", 3, "")] and _waiting_kinds(conn, ids[-1]) == [("Conversation summary on My own decision", 1, "")]
 
 
 def test_what_the_tries_cost_is_kept_when_a_further_one_may_not_go(conn, archive, checks):

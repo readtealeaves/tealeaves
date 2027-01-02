@@ -88,6 +88,7 @@ Any client that speaks MCP over HTTP with a bearer token can ask about people, m
 
 From another device, put the MCP server [behind your reverse proxy](reverse-proxy.md#the-mcp-server).
 
+- An app can search your messages only if [you let it](#apps-and-your-messages).
 - Every answer uses stand-ins, for every token, unless the privacy level of connected apps is As written. Every call is listed under Apps, with what it returned under Requests.
 - The list of calls has no words that an app sent, such as what it searched for, only how long they were.
 - A search is compared with summaries that have stand-ins, so a name finds nothing by itself. An AI client asks about someone by
@@ -102,6 +103,42 @@ From another device, put the MCP server [behind your reverse proxy](reverse-prox
     off** beside it. A new install has none, unless you set `MCP_TOKEN` in `.env`.
 
 The tools and their parameters are listed in [what 1.x keeps stable](../reference/stability.md#mcp-tools).
+
+## Apps and your messages
+
+With "Summaries and search" an app finds conversation summaries. You can also let it search the messages themselves, by their
+words. That is a question of its own for each token, **Search your messages** on the Apps page, and the answer is No until you change it:
+
+| Answer | What it means |
+| --- | --- |
+| No | The app can't search them. It holds from that moment. When no token may any more, what was prepared is deleted |
+| Yes, and its model runs on my own network | Answers don't wait for the measurement of how many names the checks catch. Every other check has to pass. A call that shows an address outside your network is refused |
+| Yes, and its model runs outside | Messages that other people wrote to you leave your network, and can't be taken back. A page asks you before it is saved, and the measurement counts too |
+
+**tealeaves can't see where an app's model runs, so it goes by what you say.** An app on your own computer can use a model at a provider.
+If you aren't sure, choose outside. The refusal of other addresses catches mistakes and protects from nothing else. Outside are public
+addresses and Tailscale's own. Private ones count as home, whoever is behind them. So in these set-ups a call from elsewhere can look like one from home:
+
+- a reverse proxy or a tunnel that doesn't pass on the address a call came from
+- a VPN with private addresses, such as WireGuard or OpenVPN on `10.8.0.0/24`
+- a Tailscale subnet router
+- Docker Desktop, rootless Docker, or a call over IPv6 to a container that has only IPv4
+
+With one of these, choose outside unless you know where each app's model runs.
+
+- **What the app gets:** up to 20 conversations, five at a time, each with its date, whom it is with and up to three messages with who wrote
+    each. One-to-one chats and groups are searched, also with people you don't track. A chat's title is never in it, and nothing of chats and
+    people that you keep out.
+- **Names:** on the privacy levels Careful and My own decision they are stand-ins, as in every answer, and a typed name finds nothing because of it.
+    On [As written](../reference/how-names-are-replaced.md#as-written) the messages go as they are, and a name finds who is called so.
+- **Your OK:** each answer waits on Requests first, where you see it as it would go and which token asked. It is there some seconds after the app asked. One that found nothing waits too, so
+    an app learns nothing before you said yes. The app asks the same again once you approved it, and gets it once. Up to ten of a token's questions wait
+    at a time. You can also let every app on your network, or every app outside, go without asking for 30 days. **Stop** on Requests ends that at once.
+- **The words, not the meaning:** other forms of a word and small misspellings are found, `film` doesn't find "movie".
+- **Before the first search** tealeaves prepares the messages. On Careful your own model reads each one, the newest first, which can take
+    days with many messages. The app can search what is ready, and the Apps page says how far back that is. Where your own model doesn't read
+    them, the other checks still do, which can take hours. On As written it takes minutes. It needs about 320 MB on the disk for each million messages.
+- **Changing the privacy level to or from As written** stops these searches at once, until the messages are prepared for the new level.
 
 ## Checks by the reviewing model
 

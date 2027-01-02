@@ -71,9 +71,14 @@ def narrow(st: dict, level: int) -> dict:
     return {"open": st["open"] if level < OWN_DECISION else not stopping, "checks": stopping, "level": level}
 
 
-def status(conn, c: cfg.Config, way: str, most: int = AS_WRITTEN) -> dict:
-    """gate.status on the level that this way out has now, or on most, for what gets stand-ins on a higher one too."""
-    return narrow(gate.status(conn, c), min(now(conn, way), most))
+def status(conn, c: cfg.Config, way: str, most: int = AS_WRITTEN, without: frozenset[str] = frozenset()) -> dict:
+    """gate.status on the level that this way out has now, or on most, for what gets stand-ins on a higher one too. without: checks that
+    aren't asked for, as the measurement for what stays on your network (app_messages.py)."""
+    st = gate.status(conn, c)
+    if without:
+        checks = [ch for ch in st["checks"] if ch["key"] not in without]
+        st = {**st, "checks": checks, "open": all(ch["ok"] for ch in checks)}
+    return narrow(st, min(now(conn, way), most))
 
 
 def fits(conn, clean, way: str, opened: int | None = None) -> int:
@@ -114,9 +119,17 @@ def raised(conn, c: cfg.Config) -> list[dict]:
     return [w | ({"to": outside_key.in_use(conn, c)} if w["way"] == "outside" else {}) for w in ways(c) if w["level"] > CAREFUL]
 
 
+def hold_apps(conn, alone: bool = False) -> None:
+    """The level for connected apps stays as it is until the transaction ends. An answer with messages in it takes this before it reads the
+    level for the last time, and who sets it is alone with it: no such answer goes once another one is saved."""
+    conn.execute(f"SELECT pg_advisory_xact_lock{'' if alone else '_shared'}(hashtextextended('tealeaves.apps_level', 0))")
+
+
 def choose(conn, way: str, value: str, who: str | int = "") -> None:
-    """Set a level. Who may raise one is the page's to ask. who: the account that does it, for the log."""
+    """Set a level. Who may raise one is the page's to ask, and to call app_messages.empty_now() once it is saved. who: the account that does it, for the log."""
     if value not in LEVELS:
         raise ValueError("no such level")
+    if way == "apps":
+        hold_apps(conn, alone=True)
     cfg.set_ui_setting(conn, WAYS[way], value)
     log.warning("the privacy level for %s is %s now, set by account %s", TITLES[way], NAMES[LEVELS[value]], who or "unknown")
