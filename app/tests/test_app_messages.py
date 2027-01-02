@@ -88,6 +88,7 @@ def apps(conn, secrets, gate_open, no_presidio, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tealeaves.llm, "LLM", Model)
     monkeypatch.setattr(server, "_later", lambda do: contextvars.copy_context().run(do))
     monkeypatch.setattr(server, "MAKE_AGAIN_S", 0)
+    monkeypatch.setattr(server, "_making", {})
     return Apps(conn)
 
 

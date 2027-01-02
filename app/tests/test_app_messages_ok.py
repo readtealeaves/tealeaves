@@ -303,12 +303,21 @@ def test_it_is_made_after_the_call(apps, monkeypatch):
     monkeypatch.setattr(server, "_gate", lambda *a, **kw: level.CAREFUL)
     monkeypatch.setattr(gate, "presidio_url", lambda *a: None, raising=False)
     done = threading.Event()
-    monkeypatch.setattr(server, "_search_messages", lambda asked, first, keep: (done.set(), (asked.typed, first, keep))[1])
+
+    def made(asked, first, keep):
+        assert (asked.typed, first, keep) == ("soup", True, True)
+        done.set()
+        raise server.Refused(server.WAITS)
+    monkeypatch.setattr(server, "_search_messages", made)
     monkeypatch.setattr(am, "ready", lambda *a: "x")
     monkeypatch.setattr(server, "MAKE_AGAIN_S", 0)
     monkeypatch.setattr(server, "MAKE_WITHIN_S", 1)
     assert told(apps, "soup") == server.WAITS
-    assert done.wait(10)
+    assert done.wait(30)
+    until = time.monotonic() + 30
+    while any(server._making.values()) and time.monotonic() < until:  # the thread is done with it before the next test counts
+        time.sleep(0.01)
+    assert not any(server._making.values())
 
 
 def test_ten_questions_of_each_token_wait_whatever_was_found(apps, monkeypatch):
